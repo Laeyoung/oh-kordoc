@@ -63,10 +63,11 @@ git commit -m "chore: add 'docx' to FileType union, export stripDtd from HWPX pa
 
 - [ ] **Step 1: Write failing tests for DOCX detection**
 
-Add to `tests/detect.test.ts`:
+Add to `tests/detect.test.ts`. First add `import JSZip from "jszip"` to the file's import block at the top (alongside existing imports). Then append this test block:
 
 ```typescript
-import JSZip from "jszip"
+// 파일 상단 import 블록에 추가:
+// import JSZip from "jszip"
 
 describe("DOCX detection", () => {
   it("detects DOCX ZIP with [Content_Types].xml + word/", async () => {
@@ -245,6 +246,7 @@ Create `tests/docx.test.ts`:
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import JSZip from "jszip"
+import { parseDocxDocument } from "../src/docx/parser.js"
 
 const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -276,9 +278,6 @@ function wrapBody(bodyContent: string): string {
   <w:body>${bodyContent}</w:body>
 </w:document>`
 }
-
-// 이 import는 Step 3에서 파서 구현 후 동작
-import { parseDocxDocument } from "../src/docx/parser.js"
 
 describe("DOCX parser — paragraphs", () => {
   it("extracts plain paragraph text", async () => {
@@ -332,6 +331,30 @@ describe("DOCX parser — paragraphs", () => {
     const result = await parseDocxDocument(buf)
     assert.ok(result.blocks[0].text?.includes("Line1\nLine2"))
     assert.ok(result.blocks[0].text?.includes("Tabbed"))
+  })
+
+  it("handles page break br separately from line break", async () => {
+    const xml = wrapBody(`
+      <w:p>
+        <w:r><w:t>Before</w:t></w:r>
+        <w:r><w:br w:type="page"/></w:r>
+        <w:r><w:t>After</w:t></w:r>
+      </w:p>
+    `)
+    const buf = await makeDocxZip(xml)
+    const result = await parseDocxDocument(buf)
+    // page break should not produce a simple \n like line break
+    assert.ok(result.blocks.length >= 1)
+  })
+
+  it("parses document without w: namespace prefix", async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<document xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <body><p><r><t>No prefix</t></r></p></body>
+</document>`
+    const buf = await makeDocxZip(xml)
+    const result = await parseDocxDocument(buf)
+    assert.ok(result.blocks.some(b => b.text?.includes("No prefix")))
   })
 
   it("throws on missing word/document.xml", async () => {
@@ -585,6 +608,56 @@ describe("DOCX parser — tables", () => {
     assert.equal(tbl.cells[0][0].rowSpan, 1)
     assert.equal(tbl.cells[0][0].text, "Solo")
   })
+
+  it("ignores orphaned vMerge continue without restart", async () => {
+    const xml = wrapBody(`
+      <w:tbl>
+        <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+        <w:tr>
+          <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>Orphan</w:t></w:r></w:p></w:tc>
+        </w:tr>
+      </w:tbl>
+    `)
+    const buf = await makeDocxZip(xml)
+    const result = await parseDocxDocument(buf)
+    const tbl = result.blocks.find(b => b.type === "table")!.table!
+    assert.equal(tbl.rows, 1)
+  })
+
+  it("clamps gridSpan exceeding numGridCols", async () => {
+    const xml = wrapBody(`
+      <w:tbl>
+        <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr>
+          <w:tc><w:tcPr><w:gridSpan w:val="5"/></w:tcPr><w:p><w:r><w:t>Wide</w:t></w:r></w:p></w:tc>
+        </w:tr>
+      </w:tbl>
+    `)
+    const buf = await makeDocxZip(xml)
+    const result = await parseDocxDocument(buf)
+    const tbl = result.blocks.find(b => b.type === "table")
+    assert.ok(tbl)
+  })
+
+  it("converts nested table to text", async () => {
+    const xml = wrapBody(`
+      <w:tbl>
+        <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+        <w:tr>
+          <w:tc>
+            <w:tbl>
+              <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+              <w:tr><w:tc><w:p><w:r><w:t>Nested</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>
+          </w:tc>
+        </w:tr>
+      </w:tbl>
+    `)
+    const buf = await makeDocxZip(xml)
+    const result = await parseDocxDocument(buf)
+    const tbl = result.blocks.find(b => b.type === "table")!.table!
+    assert.ok(tbl.cells[0][0].text.includes("Nested"))
+  })
 })
 ```
 
@@ -733,6 +806,58 @@ describe("DOCX parser — hyperlinks + footnotes", () => {
     const result = await parseDocxDocument(buf)
     assert.equal(result.blocks[0].footnoteText, "Footnote text here")
   })
+
+  it("extracts endnote reference", async () => {
+    const endnotesXml = `<?xml version="1.0"?>
+    <w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:endnote w:id="1"><w:p><w:r><w:t>Endnote text</w:t></w:r></w:p></w:endnote>
+    </w:endnotes>`
+    const xml = wrapBody(`
+      <w:p>
+        <w:r><w:t>Main</w:t></w:r>
+        <w:r><w:endnoteReference w:id="1"/></w:r>
+      </w:p>
+    `)
+    const buf = await makeDocxZip(xml, { "word/endnotes.xml": endnotesXml })
+    const result = await parseDocxDocument(buf)
+    assert.equal(result.blocks[0].footnoteText, "Endnote text")
+  })
+
+  it("resolves rId from correct part rels (no collision)", async () => {
+    const docRels = `<?xml version="1.0"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://doc-link.com" TargetMode="External"/>
+    </Relationships>`
+    const fnRels = `<?xml version="1.0"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://footnote-link.com" TargetMode="External"/>
+    </Relationships>`
+    const footnotesXml = `<?xml version="1.0"?>
+    <w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                 xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <w:footnote w:id="1"><w:p><w:hyperlink r:id="rId1"><w:r><w:t>FN link</w:t></w:r></w:hyperlink></w:p></w:footnote>
+    </w:footnotes>`
+    const xml = wrapBody(`
+      <w:p><w:hyperlink r:id="rId1"><w:r><w:t>Doc link</w:t></w:r></w:hyperlink></w:p>
+    `)
+    const buf = await makeDocxZip(xml, {
+      "word/_rels/document.xml.rels": docRels,
+      "word/_rels/footnotes.xml.rels": fnRels,
+      "word/footnotes.xml": footnotesXml,
+    })
+    const result = await parseDocxDocument(buf)
+    assert.equal(result.blocks[0].href, "https://doc-link.com")
+  })
+
+  it("handles missing rId gracefully (no href)", async () => {
+    const xml = wrapBody(`
+      <w:p><w:hyperlink r:id="rId999"><w:r><w:t>Broken link</w:t></w:r></w:hyperlink></w:p>
+    `)
+    const buf = await makeDocxZip(xml)
+    const result = await parseDocxDocument(buf)
+    assert.equal(result.blocks[0].href, undefined)
+    assert.ok(result.blocks[0].text?.includes("Broken link"))
+  })
 })
 ```
 
@@ -829,6 +954,33 @@ describe("DOCX parser — sections", () => {
     assert.ok(!result.markdown.includes("Section 1"))
     assert.ok(result.markdown.includes("Section 2"))
   })
+
+  it("single section document with pages=1 returns all content", async () => {
+    const xml = wrapBody(`
+      <w:p><w:r><w:t>Only section</w:t></w:r></w:p>
+      <w:sectPr/>
+    `)
+    const buf = await makeDocxZip(xml)
+    const result = await parseDocxDocument(buf, { pages: "1" })
+    assert.ok(result.markdown.includes("Only section"))
+  })
+})
+
+describe("DOCX parser — isDocxFile", () => {
+  it("returns true for valid DOCX", async () => {
+    const { isDocxFile } = await import("../src/detect.js")
+    const xml = wrapBody(`<w:p><w:r><w:t>Test</w:t></w:r></w:p>`)
+    const buf = await makeDocxZip(xml)
+    assert.equal(isDocxFile(buf), true)
+  })
+
+  it("returns false for HWPX ZIP", async () => {
+    const { isDocxFile } = await import("../src/detect.js")
+    const zip = new JSZip()
+    zip.file("Contents/content.hpf", "<package/>")
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+    assert.equal(isDocxFile(buf), false)
+  })
 })
 
 describe("DOCX parser — security", () => {
@@ -895,10 +1047,11 @@ git commit -m "feat: DOCX metadata, section filtering, security checks"
 
 - [ ] **Step 1: Write failing integration test**
 
-Add to `tests/integration.test.ts`:
+Add to `tests/integration.test.ts`. First add `parseDocx` to the existing import from `"../src/index.js"` at the top of the file (line 14: `import { parse, parseHwpx, parseHwp, parsePdf, detectFormat } from "../src/index.js"` → add `parseDocx`). Then append this test block:
 
 ```typescript
-import { parseDocx } from "../src/index.js"
+// 기존 import 수정 (파일 상단 line 14):
+// import { parse, parseHwpx, parseHwp, parsePdf, parseDocx, detectFormat } from "../src/index.js"
 
 describe("DOCX integration", () => {
   it("parse() auto-detects DOCX", async () => {
@@ -971,12 +1124,12 @@ git commit -m "feat: integrate DOCX parser into index/CLI/watch"
 
 ---
 
-### Task 9: Integration — MCP Server (7 Change Points)
+### Task 9: Integration — MCP Server (8 Change Points)
 
 **Files:**
 - Modify: `src/mcp.ts`
 
-- [ ] **Step 1: Apply all 7 MCP change points**
+- [ ] **Step 1: Apply all 8 MCP change points**
 
 In `src/mcp.ts`:
 
@@ -1000,7 +1153,7 @@ z.string().min(1).describe("파싱할 문서 파일의 절대 경로 (HWP, HWPX,
 "파일의 포맷을 매직 바이트로 감지합니다 (hwpx, hwp, pdf, docx, unknown)."
 ```
 
-5. Lines 119-131 — `detect_format` handler: read full file for ZIP detection:
+5. Lines 118-141 — `detect_format` handler: **전체 교체** (기존 16바이트 읽기 → 전체 파일 읽기):
 ```typescript
 async ({ file_path }) => {
   try {
@@ -1020,7 +1173,7 @@ async ({ file_path }) => {
 }
 ```
 
-6. Lines 158-173 — `parse_metadata` switch: add DOCX case:
+6. `parse_metadata` switch — `default:` 앞에 **삽입** (line 168 앞, 기존 case들 유지):
 ```typescript
 case "docx":
   metadata = await extractDocxMetadataOnly(buffer)
