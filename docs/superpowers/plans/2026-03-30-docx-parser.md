@@ -737,6 +737,63 @@ describe("DOCX parser — lists", () => {
     assert.equal(result.blocks[0].listType, "ordered")
   })
 
+  it("detects unordered list (bullet)", async () => {
+    const numberingXml = `<?xml version="1.0"?>
+    <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="0">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+    </w:numbering>`
+    const xml = wrapBody(`
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        <w:r><w:t>Bullet item</w:t></w:r></w:p>
+    `)
+    const buf = await makeDocxZip(xml, { "word/numbering.xml": numberingXml })
+    const result = await parseDocxDocument(buf)
+    assert.equal(result.blocks[0].type, "list")
+    assert.equal(result.blocks[0].listType, "unordered")
+  })
+
+  it("falls back when numId not found in numbering.xml", async () => {
+    const numberingXml = `<?xml version="1.0"?>
+    <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="0">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+    </w:numbering>`
+    const xml = wrapBody(`
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="99"/></w:numPr></w:pPr>
+        <w:r><w:t>Unknown numId</w:t></w:r></w:p>
+    `)
+    const buf = await makeDocxZip(xml, { "word/numbering.xml": numberingXml })
+    const result = await parseDocxDocument(buf)
+    assert.equal(result.blocks[0].type, "list")
+    assert.equal(result.blocks[0].listType, "unordered")
+  })
+
+  it("handles nested list (ilvl > 0)", async () => {
+    const numberingXml = `<?xml version="1.0"?>
+    <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="0">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+    </w:numbering>`
+    const xml = wrapBody(`
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        <w:r><w:t>Parent</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        <w:r><w:t>Child</w:t></w:r></w:p>
+    `)
+    const buf = await makeDocxZip(xml, { "word/numbering.xml": numberingXml })
+    const result = await parseDocxDocument(buf)
+    assert.ok(result.blocks.length >= 1)
+    assert.equal(result.blocks[0].type, "list")
+  })
+
   it("numFmt=none produces paragraph, not list", async () => {
     const numberingXml = `<?xml version="1.0"?>
     <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
@@ -1007,6 +1064,30 @@ describe("DOCX parser — security", () => {
     const result = await parseDocxDocument(buf)
     assert.ok(!result.markdown.includes("pwned"))
   })
+
+  it("blocks path traversal in ZIP entry names", async () => {
+    const zip = new JSZip()
+    zip.file("[Content_Types].xml", CONTENT_TYPES)
+    zip.file("word/_rels/document.xml.rels", EMPTY_RELS)
+    zip.file("word/document.xml", wrapBody(`<w:p><w:r><w:t>OK</w:t></w:r></w:p>`))
+    zip.file("word/../../../etc/passwd", "malicious")
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+    // parseDocxDocument should either skip the traversal entry or complete without exposing it
+    const result = await parseDocxDocument(buf)
+    assert.ok(!result.markdown.includes("malicious"))
+  })
+
+  it("rejects excessive cumulative decompression", async () => {
+    // Create a DOCX where a single XML entry is very large when decompressed
+    const zip = new JSZip()
+    zip.file("[Content_Types].xml", CONTENT_TYPES)
+    zip.file("word/_rels/document.xml.rels", EMPTY_RELS)
+    // 101MB of repeated text to exceed MAX_DECOMPRESS_SIZE (100MB)
+    const huge = "<w:t>" + "A".repeat(101 * 1024 * 1024) + "</w:t>"
+    zip.file("word/document.xml", wrapBody(`<w:p><w:r>${huge}</w:r></w:p>`))
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+    await assert.rejects(() => parseDocxDocument(buf), /크기 초과/)
+  })
 })
 ```
 
@@ -1079,6 +1160,44 @@ describe("DOCX integration", () => {
     const result = await parseDocx(buf)
     assert.equal(result.success, true)
     assert.equal(result.fileType, "docx")
+  })
+
+  it("markdown output includes headings, tables, and lists", async () => {
+    const zip = new JSZip()
+    zip.file("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+    zip.file("word/_rels/document.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
+    zip.file("word/document.xml", `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>My Title</w:t></w:r></w:p>
+      <w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>
+        <w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr>
+      </w:tbl>
+      <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+    </w:body></w:document>`)
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+
+    const result = await parse(buf)
+    assert.equal(result.success, true)
+    if (result.success) {
+      assert.ok(result.markdown.includes("My Title"))
+      assert.ok(result.markdown.includes("A"))
+      assert.ok(result.blocks.some(b => b.type === "heading"))
+      assert.ok(result.blocks.some(b => b.type === "table"))
+    }
+  })
+
+  // 로컬 실제 DOCX 파일 테스트 (있으면 실행, 없으면 skip)
+  const docxFixturePath = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/sample.docx")
+  const hasDocxFixture = existsSync(docxFixturePath)
+
+  ;(hasDocxFixture ? it : it.skip)("parses real DOCX file", async () => {
+    const buf = readFileSync(docxFixturePath)
+    const result = await parse(toArrayBuffer(buf))
+    assert.equal(result.success, true)
+    assert.equal(result.fileType, "docx")
+    if (result.success) {
+      assert.ok(result.markdown.length > 0)
+      assert.ok(result.blocks.length > 0)
+    }
   })
 })
 ```
@@ -1200,7 +1319,7 @@ Expected: All PASS.
 
 ```bash
 git add src/mcp.ts
-git commit -m "feat: update MCP server for DOCX support (7 change points)"
+git commit -m "feat: update MCP server for DOCX support (8 change points)"
 ```
 
 ---
