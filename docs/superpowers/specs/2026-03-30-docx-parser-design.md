@@ -105,6 +105,8 @@ DOCX (ZIP)
 
 **관계 맵 주의**: OPC 스펙에 따라 각 파트(.xml)는 고유한 .rels 파일을 가진다. rId는 파트 로컬이므로 동일한 rId가 document.xml.rels와 footnotes.xml.rels에서 다른 URL을 가리킬 수 있다. 각주/미주 내 하이퍼링크를 올바르게 해석하려면 해당 파트의 .rels를 참조해야 한다.
 
+**범위 밖 .rels 파일**: `word/_rels/header*.xml.rels`, `word/_rels/footer*.xml.rels` 등도 OPC 상 존재하지만, 헤더/푸터 콘텐츠 추출이 현재 범위 밖이므로 의도적으로 제외한다. 향후 헤더/푸터 지원 시 해당 .rels도 추가해야 한다.
+
 ### XML 네임스페이스 전략
 
 모든 요소 접근 시 접두사 fallback 배열 사용:
@@ -268,6 +270,7 @@ export async function parseDocx(buffer: ArrayBuffer, options?: ParseOptions): Pr
 3. `detect_format` 도구 설명에 "docx" 반환값 추가
 4. `parse_metadata` switch에 `case "docx":` 분기 추가 → `extractDocxMetadataOnly()` 호출
 5. `compare_documents` 도구 설명에 "DOCX" 추가
+6. `parse_pages` 도구 설명에 "DOCX는 섹션 단위 근사치" 추가 (현재 HWP/HWPX만 명시)
 
 **`detect_format` MCP 도구의 16바이트 읽기 문제**: 현재 MCP의 `detect_format`은 파일 첫 16바이트만 읽어 `detectFormat()`에 전달한다. ZIP CD 스캔은 파일 끝(EOCD)이 필요하므로, 16바이트 버퍼로는 DOCX를 감지할 수 없다 (graceful fallback → "hwpx"). 해결: `detect_format` MCP 도구에서 ZIP 매직바이트 감지 시 파일 끝 64KB를 추가로 읽어 CD 스캔을 수행하도록 변경. 또는 전체 버퍼를 읽고 `detectFormat()`에 전달.
 
@@ -330,6 +333,8 @@ tests/
 - 헤딩 감지 (스타일 기반 Heading1~3)
 - 폰트 크기 비율 기반 헤딩 감지 (스타일 미지정 시)
 - 메타데이터 추출 (title, author, createdAt)
+- docProps/core.xml 미존재 시 → 메타데이터 빈 객체, 에러 없음
+- metadata.pageCount === 섹션 수 (다중 섹션 문서에서 검증)
 - outline 구축 검증
 - word/document.xml 미존재 시 → KordocError (NO_SECTIONS 에러 코드)
 
@@ -357,10 +362,13 @@ tests/
 - 하이퍼링크 (외부 r:id → href)
 - 하이퍼링크 (내부 anchor → 텍스트만)
 - 하이퍼링크 r:id가 rels에 없음 → href 없이 텍스트만
-- 각주/미주 참조 → footnoteText
+- 각주 참조 → footnoteText
+- 미주(endnote) 참조 → footnoteText (별도 테스트)
 - 각주 내 하이퍼링크 → footnotes.xml.rels에서 해석
+- rId 충돌: document.xml.rels와 footnotes.xml.rels에서 동일 rId가 다른 URL → 각각 올바른 URL 해석
 - xml:space="preserve" 공백 보존
-- w:br, w:tab 등 특수 요소
+- `<w:br/>` → `\n`, `<w:br w:type="page"/>` → 페이지 구분 (별도 테스트)
+- `<w:tab/>` → 공백
 - XML 네임스페이스 fallback (w: 접두사 없는 경우)
 
 **다중 섹션:**
@@ -382,7 +390,8 @@ tests/
 - [Content_Types].xml + word/ → "docx"
 - [Content_Types].xml만 있고 word/ 없음 → "hwpx" (fallback)
 - CD 파싱 실패 시 → "hwpx" (graceful fallback) — 기존 8바이트 매직 테스트와 별도 명시
-- isDocxFile() 단위 테스트: DOCX → true, HWPX → false
+
+**isDocxFile() 테스트 위치**: `isDocxFile()`은 전체 ZIP 버퍼(CD 포함)가 필요하므로, JSZip 의존이 있는 `docx.test.ts`에 배치. `detect.test.ts`는 기존 패턴(raw byte array)을 유지하고, `detectFormat()` 통합 테스트만 추가.
 
 ### integration.test.ts 추가 케이스
 
