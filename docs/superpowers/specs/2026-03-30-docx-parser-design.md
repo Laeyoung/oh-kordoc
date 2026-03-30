@@ -64,14 +64,17 @@ export type FileType = "hwpx" | "hwp" | "pdf" | "docx" | "unknown"
 ```
 magicBytes → PK\x03\x04 → scanZipCentralDirectory(buffer)
   ├── "[Content_Types].xml" + "word/" 존재 → "docx"
-  └── 그 외 → "hwpx" (기존 동작 유지)
+  ├── CD 스캔 실패 → "hwpx" (기존 동작 유지)
+  └── 그 외 ZIP (XLSX, PPTX, ODT 등) → "hwpx" (기존 동작 유지)
 ```
+
+**기존 동작 유지에 대한 참고**: 현재 `isHwpxFile()`은 ZIP 매직바이트만 검사하므로, XLSX/PPTX 등 모든 ZIP이 이미 "hwpx"로 감지된다. CD 스캔 도입 후에도 DOCX만 분리하고, 나머지 ZIP은 기존과 동일하게 "hwpx"로 fallback한다. 이는 기존 동작의 회귀가 아닌 유지이다. 향후 XLSX/PPTX 등을 정확히 구분하려면 추가 CD 마커 검사가 필요하지만, 현재 범위 밖이다.
 
 `scanZipCentralDirectory()`: ZIP 끝에서 EOCD 찾기 → CD offset → CD 순회하며 파일명만 추출. 동기 함수. HWPX `precheckZipSize()`의 CD 파싱 로직 기반.
 
 DOCX 판별: `[Content_Types].xml`(대소문자 무시) + `word/`로 시작하는 엔트리 존재.
 
-하위호환: `isHwpxFile()`은 기존 시그니처·동작 그대로 유지 (ZIP 매직바이트 체크). 이름 변경하지 않음. 새로 `isDocxFile(buffer)` 추가 — 내부에서 `isHwpxFile()` + CD 스캔을 수행하므로, 단독 사용보다 `detectFormat()` 사용 권장.
+하위호환: `isHwpxFile()`은 기존 시그니처·동작 그대로 유지 (ZIP 매직바이트 체크). 이름 변경하지 않음. 새로 `isDocxFile(buffer)` 추가 — 내부에서 `isHwpxFile()` + CD 스캔을 수행하므로, 단독 사용보다 `detectFormat()` 사용 권장. `isDocxFile`은 `index.ts`에서 re-export (기존 `isHwpxFile`, `isOldHwpFile`, `isPdfFile` 패턴과 일치).
 
 CD 스캔 실패 시 graceful fallback → "hwpx" (기존 동작).
 
@@ -250,6 +253,9 @@ import { parseDocxDocument } from "./docx/parser.js"
 // parse() switch에 "docx" 분기 추가
 case "docx": return parseDocx(buffer, options)
 
+// Re-exports에 isDocxFile 추가 (기존 isHwpxFile, isOldHwpFile, isPdfFile 패턴)
+export { detectFormat, isHwpxFile, isOldHwpFile, isPdfFile, isDocxFile } from "./detect.js"
+
 // parseDocx 함수 추가 (parseHwpx와 동일 패턴)
 export async function parseDocx(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
   try {
@@ -263,9 +269,9 @@ export async function parseDocx(buffer: ArrayBuffer, options?: ParseOptions): Pr
 
 ### src/mcp.ts
 
-변경 지점 (5곳):
+변경 지점 (6곳):
 
-1. `ALLOWED_EXTENSIONS`에 `.docx` 추가
+1. `ALLOWED_EXTENSIONS`에 `.docx` 추가 — 이 변경은 모든 MCP 도구(`parse_document`, `detect_format`, `parse_metadata`, `parse_pages`, `parse_table`, `compare_documents`, `parse_form`)의 공통 게이트인 `safePath()`에 영향. `.docx`가 없으면 모든 도구에서 확장자 에러 발생
 2. `parse_document` 도구 설명 문자열에 "DOCX" 추가 (description + file_path 파라미터 설명)
 3. `detect_format` 도구 설명에 "docx" 반환값 추가
 4. `parse_metadata` switch에 `case "docx":` 분기 추가 → `extractDocxMetadataOnly()` 호출
