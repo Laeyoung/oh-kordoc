@@ -269,7 +269,7 @@ export async function parseDocx(buffer: ArrayBuffer, options?: ParseOptions): Pr
 
 ### src/mcp.ts
 
-변경 지점 (6곳):
+변경 지점 (7곳):
 
 1. `ALLOWED_EXTENSIONS`에 `.docx` 추가 — 이 변경은 모든 MCP 도구(`parse_document`, `detect_format`, `parse_metadata`, `parse_pages`, `parse_table`, `compare_documents`, `parse_form`)의 공통 게이트인 `safePath()`에 영향. `.docx`가 없으면 모든 도구에서 확장자 에러 발생
 2. `parse_document` 도구 설명 문자열에 "DOCX" 추가 (description + file_path 파라미터 설명)
@@ -277,8 +277,7 @@ export async function parseDocx(buffer: ArrayBuffer, options?: ParseOptions): Pr
 4. `parse_metadata` switch에 `case "docx":` 분기 추가 → `extractDocxMetadataOnly()` 호출
 5. `compare_documents` 도구 설명에 "DOCX" 추가
 6. `parse_pages` 도구 설명에 "DOCX는 섹션 단위 근사치" 추가 (현재 HWP/HWPX만 명시)
-
-**`detect_format` MCP 도구의 16바이트 읽기 문제**: 현재 MCP의 `detect_format`은 파일 첫 16바이트만 읽어 `detectFormat()`에 전달한다. ZIP CD 스캔은 파일 끝(EOCD)이 필요하므로, 16바이트 버퍼로는 DOCX를 감지할 수 없다 (graceful fallback → "hwpx"). 해결: `detect_format` MCP 도구에서 ZIP 매직바이트 감지 시 파일 끝 64KB를 추가로 읽어 CD 스캔을 수행하도록 변경. 또는 전체 버퍼를 읽고 `detectFormat()`에 전달.
+7. `detect_format` 핸들러 코드 변경: 현재 16바이트만 읽는 로직을 ZIP 매직바이트 감지 시 파일 전체(또는 끝 64KB)를 추가로 읽어 `detectFormat()`에 전달하도록 수정. 이 변경 없이는 DOCX 파일이 항상 "hwpx"로 반환됨
 
 **`extractDocxMetadataOnly()`**: DOCX ZIP에서 `docProps/core.xml`만 읽어 메타데이터를 반환하는 경량 함수. `src/docx/parser.ts`에서 export.
 
