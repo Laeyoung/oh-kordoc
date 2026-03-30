@@ -35,15 +35,16 @@ HWPX 파서(`src/hwpx/parser.ts`) 구조를 따라가되, XML 네임스페이스
 
 ```
 신규:
-  src/docx/parser.ts        — DOCX 파서 (~500-600줄)
+  src/docx/parser.ts        — DOCX 파서 (~500-700줄)
 
 수정:
   src/types.ts              — FileType에 "docx" 추가 (1줄)
   src/detect.ts             — ZIP CD 스캔 + DOCX 판별 (~40줄 추가)
-  src/index.ts              — parseDocx 함수 + switch 분기 (~15줄 추가)
-  src/mcp.ts                — ALLOWED_EXTENSIONS에 .docx (1줄)
+  src/index.ts              — parseDocx 함수 + switch 분기 + re-exports (~20줄 추가)
+  src/mcp.ts                — ALLOWED_EXTENSIONS, 도구 설명 문자열, parse_metadata switch (~15줄)
   src/cli.ts                — description 업데이트 (2줄)
-  src/hwpx/parser.ts        — precheckZipSize, stripDtd export 추가 (2줄)
+  src/watch.ts              — SUPPORTED_EXTENSIONS에 .docx (1줄)
+  src/hwpx/parser.ts        — stripDtd export 추가 (1줄, precheckZipSize는 이미 export됨)
 ```
 
 ## Section 1: Format Detection
@@ -90,15 +91,19 @@ export async function parseDocxDocument(
 
 ```
 DOCX (ZIP)
-├── docProps/core.xml            ← 1) 메타데이터 (Dublin Core)
+├── docProps/core.xml                ← 1) 메타데이터 (Dublin Core)
 ├── word/
-│   ├── styles.xml               ← 2) 스타일 맵 (헤딩, 폰트 크기)
-│   ├── numbering.xml            ← 3) 번호매기기 정의 (선택적)
-│   ├── _rels/document.xml.rels  ← 4) 관계 맵 (하이퍼링크 URL)
-│   ├── footnotes.xml            ← 5) 각주 텍스트
-│   ├── endnotes.xml             ← 5) 미주 텍스트
-│   └── document.xml             ← 6) 본문 파싱 (핵심)
+│   ├── styles.xml                   ← 2) 스타일 맵 (헤딩, 폰트 크기)
+│   ├── numbering.xml                ← 3) 번호매기기 정의 (선택적)
+│   ├── _rels/document.xml.rels      ← 4a) 본문 관계 맵 (하이퍼링크 URL)
+│   ├── _rels/footnotes.xml.rels     ← 4b) 각주 관계 맵 (선택적)
+│   ├── _rels/endnotes.xml.rels      ← 4c) 미주 관계 맵 (선택적)
+│   ├── footnotes.xml                ← 5) 각주 텍스트
+│   ├── endnotes.xml                 ← 5) 미주 텍스트
+│   └── document.xml                 ← 6) 본문 파싱 (핵심)
 ```
+
+**관계 맵 주의**: OPC 스펙에 따라 각 파트(.xml)는 고유한 .rels 파일을 가진다. rId는 파트 로컬이므로 동일한 rId가 document.xml.rels와 footnotes.xml.rels에서 다른 URL을 가리킬 수 있다. 각주/미주 내 하이퍼링크를 올바르게 해석하려면 해당 파트의 .rels를 참조해야 한다.
 
 ### XML 네임스페이스 전략
 
@@ -125,10 +130,19 @@ function getElements(parent: Element, tagAliases: string[]): Element[] {
    - <w:style w:styleId="Heading1" w:type="paragraph"> → 헤딩 레벨 매핑
    - <w:rPr>의 w:sz (반 포인트 단위, /2 = pt) → 폰트 크기
 4. word/numbering.xml → 번호매기기 맵 (선택적)
-   - numId + ilvl → numFmt (decimal→ordered, bullet→unordered)
+   - numId + ilvl → numFmt → listType 매핑:
+     - ordered: decimal, upperRoman, lowerRoman, upperLetter, lowerLetter,
+       ganada, chosung, koreanDigital, koreanCounting, koreanLegal, koreanDigital2,
+       decimalFullWidth, decimalHalfWidth, ordinal, cardinalText, ordinalText 등
+     - unordered: bullet, numberInDash
+     - none: 리스트 마커 없음 → type: "paragraph"로 처리 (들여쓰기만, 리스트 아님)
    - 파일 없음 또는 실패 → 기본 "unordered"
-5. word/_rels/document.xml.rels → 관계 맵 (rId → URL)
+5. 관계 맵 구축 (파트별 독립):
+   - word/_rels/document.xml.rels → documentRels (본문 하이퍼링크)
+   - word/_rels/footnotes.xml.rels → footnotesRels (각주 하이퍼링크, 선택적)
+   - word/_rels/endnotes.xml.rels → endnotesRels (미주 하이퍼링크, 선택적)
 6. word/footnotes.xml, endnotes.xml → 각주/미주 맵 (id → text)
+   - 각주/미주 내 하이퍼링크는 해당 파트의 rels로 해석
 7. word/document.xml → <w:body> 순회
    - <w:p> → 단락/헤딩/리스트 IRBlock
    - <w:tbl> → 테이블 IRBlock
@@ -169,19 +183,28 @@ function getElements(parent: Element, tagAliases: string[]): Element[] {
 
 **단계 1 — 그리드 정의 읽기:**
 
-`<w:tblGrid>`의 `<w:gridCol>` 개수 → 기준 열 수 (numGridCols)
+`<w:tblGrid>`의 `<w:gridCol>` 개수 → 기준 열 수 (numGridCols). `<w:tblGridChange>` 자식은 무시 (변경추적 요소).
+
+**Fallback**: `<w:tblGrid>` 미존재 시, 모든 행의 `<w:tc>` gridSpan 합계 중 최대값을 numGridCols로 사용.
 
 **단계 2 — vMerge 맵 구축 (Pass 1):**
 
-모든 `<w:tr>` 순회. 열 인덱스를 gridSpan 누적으로 추적.
-- `vMerge val="restart"` → mergeStarts[col] = currentRow
-- `vMerge` (val 없음) → mergeCounts[col]++
-- vMerge 없음 → mergeStarts[col] 리셋
+모든 `<w:tr>` 순회. 열 인덱스를 gridSpan 누적으로 추적 (각 행 시작 시 0으로 리셋).
+
+vMerge 해석 (ECMA-376 §17.4.84):
+- `<w:vMerge w:val="restart"/>` → 새 병합 그룹 시작. mergeStarts[col] = currentRow
+- `<w:vMerge/>` (val 없음, 기본값 "continue") → 병합 계속. mergeCounts[col]++
+- `<w:vMerge>` 요소 자체가 없음 → 병합 아님. mergeStarts[col] 리셋
+
+엣지 케이스:
+- restart 후 continue 없음 → rowSpan = 1 (정상, 단일 행 셀)
+- continue가 선행 restart 없이 등장 → 무시 (단일 행으로 처리)
+- gridSpan이 numGridCols 초과 → clampSpan 적용
 
 **단계 3 — CellContext[][] 구축 (Pass 2):**
 
 각 `<w:tc>`:
-- colSpan = `w:gridSpan` val (기본값 1), clampSpan(val, MAX_COLS)
+- colSpan = `<w:tcPr>/<w:gridSpan>` val (기본값 1), clampSpan(val, MAX_COLS)
 - rowSpan = restart 셀이면 mergeCounts[col] + 1, 계속 셀이면 skip
 - text = 셀 내 `<w:p>` 텍스트 연결
 - 중첩 `<w:tbl>` 발견 → convertTableToText()로 텍스트화
@@ -190,13 +213,24 @@ function getElements(parent: Element, tagAliases: string[]): Element[] {
 
 ### 다중 섹션 & pages 옵션
 
-`<w:body>` 순회 중 `<w:sectPr>` 발견 → sectionIndex++. pageFilter 범위 밖이면 해당 섹션 블록 skip. 마지막 `<w:sectPr>`은 `<w:body>` 직접 자식. metadata.pageCount = 총 섹션 수.
+DOCX 섹션 구분은 두 위치에서 발생한다:
+
+1. **중간 섹션**: `<w:p>/<w:pPr>/<w:sectPr>` — 단락의 pPr 안에 위치. 해당 단락이 섹션의 마지막 단락.
+2. **최종 섹션**: `<w:body>/<w:sectPr>` — body 직접 자식. 문서의 마지막 섹션 속성.
+
+`<w:body>` 자식을 순회하면서:
+- `<w:p>` 내 `<w:pPr>/<w:sectPr>` 발견 → sectionIndex++ (이 단락까지가 해당 섹션)
+- 모든 순회 완료 후 → 마지막 `<w:body>/<w:sectPr>`이 최종 섹션
+
+pageFilter 범위 밖이면 해당 섹션 블록 skip. metadata.pageCount = 총 섹션 수.
 
 ### 보안 검증
 
-HWPX에서 export할 공유 함수:
-- `precheckZipSize()` → HWPX parser.ts에서 export 추가
-- `stripDtd()` → HWPX parser.ts에서 export 추가
+HWPX에서 공유할 함수:
+- `precheckZipSize()` — 이미 export됨 (`@internal 테스트 전용` 라벨이지만 기술적 제약 없음)
+- `stripDtd()` → HWPX parser.ts에서 export 키워드 추가 필요 (현재 미export)
+
+`scanZipCentralDirectory()`와 `precheckZipSize()`의 관계: `scanZipCentralDirectory()`는 `detect.ts`에 신규 구현하되, EOCD/CD 파싱 로직은 `precheckZipSize()`를 import하지 않고 독립적으로 작성. 이유: detect.ts → hwpx/parser.ts 의존은 아키텍처상 부자연스럽고, CD에서 필요한 정보(파일명 목록)가 precheckZipSize(누적 크기/엔트리 수)와 다름.
 
 기존 export 함수:
 - `isPathTraversal()` — utils.ts
@@ -227,9 +261,17 @@ export async function parseDocx(buffer: ArrayBuffer, options?: ParseOptions): Pr
 
 ### src/mcp.ts
 
-```typescript
-const ALLOWED_EXTENSIONS = new Set([".hwp", ".hwpx", ".pdf", ".docx"])
-```
+변경 지점 (5곳):
+
+1. `ALLOWED_EXTENSIONS`에 `.docx` 추가
+2. `parse_document` 도구 설명 문자열에 "DOCX" 추가 (description + file_path 파라미터 설명)
+3. `detect_format` 도구 설명에 "docx" 반환값 추가
+4. `parse_metadata` switch에 `case "docx":` 분기 추가 → `extractDocxMetadataOnly()` 호출
+5. `compare_documents` 도구 설명에 "DOCX" 추가
+
+**`detect_format` MCP 도구의 16바이트 읽기 문제**: 현재 MCP의 `detect_format`은 파일 첫 16바이트만 읽어 `detectFormat()`에 전달한다. ZIP CD 스캔은 파일 끝(EOCD)이 필요하므로, 16바이트 버퍼로는 DOCX를 감지할 수 없다 (graceful fallback → "hwpx"). 해결: `detect_format` MCP 도구에서 ZIP 매직바이트 감지 시 파일 끝 64KB를 추가로 읽어 CD 스캔을 수행하도록 변경. 또는 전체 버퍼를 읽고 `detectFormat()`에 전달.
+
+**`extractDocxMetadataOnly()`**: DOCX ZIP에서 `docProps/core.xml`만 읽어 메타데이터를 반환하는 경량 함수. `src/docx/parser.ts`에서 export.
 
 ### src/cli.ts
 
@@ -238,17 +280,41 @@ const ALLOWED_EXTENSIONS = new Set([".hwp", ".hwpx", ".pdf", ".docx"])
 .argument("<files...>", "변환할 파일 경로 (HWP, HWPX, PDF, DOCX)")
 ```
 
+### src/watch.ts
+
+```typescript
+// SUPPORTED_EXTENSIONS에 .docx 추가
+const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".pdf", ".docx"])
+```
+
 ## Section 4: Test Strategy
 
 ### 합성 DOCX 픽스처
 
-기존 `tests/fixtures/generate.ts`에 DOCX 생성 로직 추가. JSZip으로 최소 유효 DOCX를 프로그래밍적으로 생성. CI에서 외부 파일 없이 실행 가능.
+**두 가지 방식 병용** (기존 HWPX 테스트 패턴 준수):
+
+1. **`tests/fixtures/generate.ts`** — `dummy.docx` 커밋용 생성. CI 스모크 테스트용.
+2. **`docx.test.ts` 내 `makeDocxZip()` 인라인 헬퍼** — 테스트별 맞춤 XML 구성. 기존 `makeHwpxZip()` 패턴 준수.
+
+**최소 유효 DOCX 파일 세트** (감지 + 파싱 모두 작동하려면):
+- `[Content_Types].xml` — DOCX 감지 필수. 최소 `word/document.xml` Override 포함
+- `word/document.xml` — 본문
+- `word/_rels/document.xml.rels` — 관계
+
+`[Content_Types].xml` 최소 내용:
+```xml
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>
+```
 
 ### 테스트 파일
 
 ```
 tests/
-├── docx.test.ts              — DOCX 파서 단위 테스트 (신규)
+├── docx.test.ts              — DOCX 파서 단위 테스트 (신규, makeDocxZip 헬퍼 포함)
 ├── detect.test.ts            — 기존 + DOCX 감지 케이스 추가
 ├── integration.test.ts       — 기존 + DOCX 통합 테스트 추가
 └── fixtures/
@@ -260,38 +326,52 @@ tests/
 
 **기본 파싱:**
 - 단락 텍스트 추출 정확성
+- 빈 `<w:p>` (run 없음) → 빈 줄 처리 (삼중 개행 방지)
 - 헤딩 감지 (스타일 기반 Heading1~3)
 - 폰트 크기 비율 기반 헤딩 감지 (스타일 미지정 시)
 - 메타데이터 추출 (title, author, createdAt)
 - outline 구축 검증
+- word/document.xml 미존재 시 → KordocError (NO_SECTIONS 에러 코드)
 
 **테이블:**
 - 기본 2x3 테이블 → IRTable 구조
 - colSpan (w:gridSpan) 처리
 - rowSpan (w:vMerge restart/continue) 처리
+- vMerge restart 후 continue 없음 → rowSpan=1 (단일 행)
+- vMerge continue가 선행 restart 없이 등장 → 무시
 - w:tblGrid 기반 열 수 확정
+- w:tblGrid 미존재 시 → gridSpan 합계 최대값 fallback
+- gridSpan이 numGridCols 초과 시 → clampSpan 적용
 - 중첩 테이블 → 텍스트 변환
 
 **리스트:**
 - ordered 리스트 (numFmt=decimal)
+- ordered 리스트 — 한국어 (numFmt=ganada, chosung, koreanDigital)
 - unordered 리스트 (numFmt=bullet)
+- numFmt=none → 리스트 마커 없이 paragraph 타입 (들여쓰기만)
 - numbering.xml 없을 때 fallback
+- numId가 numbering.xml에 없는 ID 참조 → fallback
 - 중첩 리스트 (ilvl > 0)
 
 **인라인 요소:**
 - 하이퍼링크 (외부 r:id → href)
 - 하이퍼링크 (내부 anchor → 텍스트만)
+- 하이퍼링크 r:id가 rels에 없음 → href 없이 텍스트만
 - 각주/미주 참조 → footnoteText
+- 각주 내 하이퍼링크 → footnotes.xml.rels에서 해석
 - xml:space="preserve" 공백 보존
 - w:br, w:tab 등 특수 요소
+- XML 네임스페이스 fallback (w: 접두사 없는 경우)
 
 **다중 섹션:**
-- w:sectPr 기반 섹션 분리
+- w:pPr/w:sectPr 기반 중간 섹션 분리 (body 직접 자식 아님)
+- w:body/w:sectPr로 최종 섹션
 - pages 옵션으로 특정 섹션만 파싱
+- 섹션 구분 없는 문서 + pages="1" → 전체 내용 반환
 
 **보안:**
-- ZIP bomb 감지
-- 경로 순회 차단
+- ZIP bomb 감지 (parseDocxDocument 경유)
+- 경로 순회 차단 (parseDocxDocument 경유)
 - XXE 방어 (DOCTYPE 포함 XML)
 - 대용량 누적 압축 해제 제한
 
@@ -301,17 +381,19 @@ tests/
 - HWPX ZIP → detectFormat() === "hwpx" (기존 동작 불변)
 - [Content_Types].xml + word/ → "docx"
 - [Content_Types].xml만 있고 word/ 없음 → "hwpx" (fallback)
-- CD 파싱 실패 시 → "hwpx" (graceful fallback)
+- CD 파싱 실패 시 → "hwpx" (graceful fallback) — 기존 8바이트 매직 테스트와 별도 명시
+- isDocxFile() 단위 테스트: DOCX → true, HWPX → false
 
 ### integration.test.ts 추가 케이스
 
-- parse(docxBuffer) → success === true
+- parse(docxBuffer) → success === true, fileType === "docx"
+- parseDocx(docxBuffer) → 직접 호출 테스트 (감지 우회)
 - 마크다운 출력에 헤딩, 테이블, 리스트 포함 검증
 - JSON 출력 (blocks 구조) 검증
 - 로컬 실제 DOCX 파일 테스트 (있으면 실행, 없으면 skip)
 
 ### 리그레션 확인
 
-- detect.test.ts: 기존 HWPX 감지 테스트 통과
+- detect.test.ts: 기존 HWPX 감지 테스트 통과 (CD fallback 경로 포함)
 - integration.test.ts: 기존 HWPX 파싱 테스트 통과
-- precheck-zip.test.ts: precheckZipSize export 변경 후 통과
+- precheck-zip.test.ts: precheckZipSize import 경로 불변 확인
