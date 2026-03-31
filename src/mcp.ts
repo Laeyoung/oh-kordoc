@@ -3,16 +3,17 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
-import { readFileSync, realpathSync, openSync, readSync, closeSync, statSync } from "fs"
+import { readFileSync, realpathSync, statSync } from "fs"
 import { resolve, isAbsolute, extname } from "path"
 import { parse, detectFormat, blocksToMarkdown, compare, extractFormFields } from "./index.js"
 import { VERSION, toArrayBuffer, sanitizeError, KordocError } from "./utils.js"
 import { extractHwp5MetadataOnly } from "./hwp5/parser.js"
 import { extractHwpxMetadataOnly } from "./hwpx/parser.js"
 import { extractPdfMetadataOnly } from "./pdf/parser.js"
+import { extractDocxMetadataOnly } from "./docx/parser.js"
 
 /** 허용 파일 확장자 */
-const ALLOWED_EXTENSIONS = new Set([".hwp", ".hwpx", ".pdf"])
+const ALLOWED_EXTENSIONS = new Set([".hwp", ".hwpx", ".docx", ".pdf"])
 /** 최대 파일 크기 (500MB) */
 const MAX_FILE_SIZE = 500 * 1024 * 1024
 
@@ -47,9 +48,9 @@ const server = new McpServer({
 
 server.tool(
   "parse_document",
-  "한국 문서 파일(HWP, HWPX, PDF)을 마크다운으로 변환합니다. 파일 경로를 입력하면 포맷을 자동 감지하여 텍스트를 추출합니다.",
+  "한국 문서 파일(HWP, HWPX, DOCX, PDF)을 마크다운으로 변환합니다. 파일 경로를 입력하면 포맷을 자동 감지하여 텍스트를 추출합니다.",
   {
-    file_path: z.string().min(1).describe("파싱할 문서 파일의 절대 경로 (HWP, HWPX, PDF)"),
+    file_path: z.string().min(1).describe("파싱할 문서 파일의 절대 경로 (HWP, HWPX, DOCX, PDF)"),
   },
   async ({ file_path }) => {
     try {
@@ -111,24 +112,15 @@ server.tool(
 
 server.tool(
   "detect_format",
-  "파일의 포맷을 매직 바이트로 감지합니다 (hwpx, hwp, pdf, unknown).",
+  "파일의 포맷을 매직 바이트로 감지합니다 (hwpx, hwp, docx, pdf, unknown).",
   {
     file_path: z.string().min(1).describe("감지할 파일의 절대 경로"),
   },
   async ({ file_path }) => {
     try {
-      const resolved = safePath(file_path)
-      // 전체 파일 대신 첫 16바이트만 읽기 — 대용량 파일 OOM 방지
-      const fd = openSync(resolved, "r")
-      let headerBuf: Buffer
-      try {
-        headerBuf = Buffer.alloc(16)
-        readSync(fd, headerBuf, 0, 16, 0)
-      } finally {
-        closeSync(fd)
-      }
-      const header = toArrayBuffer(headerBuf)
-      const format = detectFormat(header)
+      // DOCX 감지에는 ZIP Central Directory 스캔이 필요하므로 전체 파일 읽기
+      const { buffer } = readValidatedFile(file_path)
+      const format = detectFormat(buffer)
       return {
         content: [{ type: "text", text: `${file_path}: ${format}` }],
       }
@@ -165,6 +157,9 @@ server.tool(
         case "pdf":
           metadata = await extractPdfMetadataOnly(buffer)
           break
+        case "docx":
+          metadata = await extractDocxMetadataOnly(buffer)
+          break
         default:
           return {
             content: [{ type: "text", text: `지원하지 않는 파일 형식입니다: ${file_path}` }],
@@ -188,7 +183,7 @@ server.tool(
 
 server.tool(
   "parse_pages",
-  "문서의 특정 페이지/섹션 범위만 파싱합니다. PDF는 정확한 페이지, HWP/HWPX는 섹션 단위 근사치입니다.",
+  "문서의 특정 페이지/섹션 범위만 파싱합니다. PDF는 정확한 페이지, HWP/HWPX/DOCX는 섹션 단위 근사치입니다.",
   {
     file_path: z.string().min(1).describe("파싱할 문서 파일의 절대 경로"),
     pages: z.string().min(1).describe("페이지 범위 (예: '1-3', '1,3,5-7')"),
@@ -296,7 +291,7 @@ server.tool(
 
 server.tool(
   "compare_documents",
-  "두 한국 문서 파일을 비교하여 추가/삭제/변경된 블록을 표시합니다. 신구대조표 생성에 활용됩니다. 크로스 포맷(HWP↔HWPX) 비교 가능.",
+  "두 한국 문서 파일을 비교하여 추가/삭제/변경된 블록을 표시합니다. 신구대조표 생성에 활용됩니다. 크로스 포맷(HWP↔HWPX↔DOCX) 비교 가능.",
   {
     file_path_a: z.string().min(1).describe("비교 원본 문서의 절대 경로"),
     file_path_b: z.string().min(1).describe("비교 대상 문서의 절대 경로"),
