@@ -251,10 +251,16 @@ export async function extractDocxMetadataOnly(buffer: ArrayBuffer): Promise<Docu
   }
 
   const metadata: DocumentMetadata = {}
+  let totalDecompressed = 0
   const safeReadText = async (path: string): Promise<string | null> => {
     const file = zip.file(path)
     if (!file) return null
-    return stripDtd(await file.async("text"))
+    const text = await file.async("text")
+    totalDecompressed += text.length * 2
+    if (totalDecompressed > MAX_DECOMPRESS_SIZE) {
+      throw new KordocError("ZIP 압축 해제 크기 초과 (ZIP bomb 의심)")
+    }
+    return stripDtd(text)
   }
   await extractDocxMetadata(safeReadText, metadata)
   return metadata
@@ -679,10 +685,8 @@ function parseParagraph(
       pageNumber: sectionNum,
     }
     if (style) block.style = style
-    if (listIlvl > 0) {
-      // 중첩 리스트 아이템 — children 배열로 표현
-      block.children = [{ type: "list", text, listType }]
-    }
+    // ilvl > 0인 중첩 리스트는 독립 블록으로 유지
+    // blocksToMarkdown에서 들여쓰기는 미지원이므로 flat list로 렌더링됨
     if (href) block.href = href
     if (footnoteText) block.footnoteText = footnoteText
     return block

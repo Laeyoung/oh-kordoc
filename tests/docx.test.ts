@@ -573,9 +573,9 @@ describe("DOCX 리스트", () => {
     const result = await parseDocxDocument(buf)
     assert.ok(result.markdown.includes("상위 항목"))
     assert.ok(result.markdown.includes("하위 항목"))
-    // 하위 항목은 children으로 표현됨
-    const nestedBlock = result.blocks.find(b => b.children && b.children.length > 0)
-    assert.ok(nestedBlock, "중첩 리스트 블록 존재")
+    // ilvl > 0 아이템도 독립 list 블록으로 존재
+    const listBlocks = result.blocks.filter(b => b.type === "list")
+    assert.ok(listBlocks.length >= 2, "상위 + 하위 리스트 블록 모두 존재")
   })
 })
 
