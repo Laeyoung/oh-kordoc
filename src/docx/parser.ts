@@ -229,11 +229,25 @@ export async function parseDocxDocument(
 
 /** 메타데이터만 추출 (전체 파싱 없이) */
 export async function extractDocxMetadataOnly(buffer: ArrayBuffer): Promise<DocumentMetadata> {
+  // 보안: ZIP bomb 사전 검증
+  const precheck = precheckZipSize(buffer)
+  if (precheck.totalUncompressed > MAX_DECOMPRESS_SIZE) {
+    throw new KordocError("ZIP 비압축 크기 초과 (ZIP bomb 의심)")
+  }
+  if (precheck.entryCount > MAX_ZIP_ENTRIES) {
+    throw new KordocError("ZIP 엔트리 수 초과 (ZIP bomb 의심)")
+  }
+
   let zip: JSZip
   try {
     zip = await JSZip.loadAsync(buffer)
   } catch {
     throw new KordocError("DOCX ZIP을 열 수 없습니다")
+  }
+
+  const actualEntryCount = Object.keys(zip.files).length
+  if (actualEntryCount > MAX_ZIP_ENTRIES) {
+    throw new KordocError("ZIP 엔트리 수 초과 (ZIP bomb 의심)")
   }
 
   const metadata: DocumentMetadata = {}
@@ -830,14 +844,21 @@ function processRun(run: Element): RunResult {
       const localTag = tag.replace(/^[^:]+:/, "")
 
       switch (localTag) {
-        case "t":
-          text += el.textContent || ""
+        case "t": {
+          let tText = el.textContent || ""
+          // xml:space="preserve" 가 없으면 선행/후행 공백 제거 (OOXML 스펙)
+          const xmlSpace = el.getAttribute("xml:space")
+          if (xmlSpace !== "preserve") {
+            tText = tText.trim()
+          }
+          text += tText
           break
+        }
         case "br": {
           const brType = el.getAttribute("w:type") || el.getAttribute("type") || ""
           if (brType === "page") {
-            // 페이지 브레이크 → 특수 마커 (섹션 경계에서 처리)
-            text += "\n"
+            // 페이지 브레이크 → 단락 구분 마커 (섹션 경계와는 별도)
+            text += "\n\n"
           } else {
             text += "\n"
           }
@@ -940,47 +961,7 @@ function parseTable(
 
   if (numGridCols === 0) numGridCols = 1
 
-  // Stage 2: vMerge 맵 구축
-  // mergeStarts[col] = 시작 행 인덱스
-  // mergeCounts[col] = continue 횟수
-  const mergeStarts = new Map<number, number>()
-  const mergeCounts = new Map<number, number>()
-
-  for (let rowIdx = 0; rowIdx < trs.length; rowIdx++) {
-    const tcs = getDirectChildren(trs[rowIdx], ["w:tc", "tc"])
-    let colIdx = 0
-
-    for (const tc of tcs) {
-      if (colIdx >= numGridCols) break
-
-      const tcPr = getFirstChild(tc, ["w:tcPr", "tcPr"])
-      const gridSpanEl = tcPr ? getFirstChild(tcPr, ["w:gridSpan", "gridSpan"]) : null
-      const gridSpan = parseInt(gridSpanEl?.getAttribute("w:val") || gridSpanEl?.getAttribute("val") || "1", 10) || 1
-
-      const vMerge = tcPr ? getFirstChild(tcPr, ["w:vMerge", "vMerge"]) : null
-      if (vMerge) {
-        const vMergeVal = vMerge.getAttribute("w:val") || vMerge.getAttribute("val") || ""
-        if (vMergeVal === "restart") {
-          mergeStarts.set(colIdx, rowIdx)
-          mergeCounts.set(colIdx, 0)
-        } else {
-          // continue (val 없음 또는 "continue")
-          if (mergeStarts.has(colIdx)) {
-            mergeCounts.set(colIdx, (mergeCounts.get(colIdx) || 0) + 1)
-          }
-          // orphaned continue (선행 restart 없음) → 무시
-        }
-      } else {
-        // vMerge 없음 → 병합 아님. 해당 열의 merge state 리셋
-        mergeStarts.delete(colIdx)
-        mergeCounts.delete(colIdx)
-      }
-
-      colIdx += gridSpan
-    }
-  }
-
-  // Stage 3: CellContext[][] 구축
+  // Stage 2+3 통합: vMerge 맵 구축 + CellContext[][] 구축
   const rows: CellContext[][] = []
 
   // restart 시작 위치 → rowSpan 결정을 위한 맵 재구축
@@ -1139,8 +1120,6 @@ function detectFontSizeHeadings(blocks: IRBlock[]): void {
 
   for (const block of blocks) {
     if (block.type !== "paragraph" || !block.text) continue
-    // 이미 헤딩인 블록은 건너뜀
-    if (block.type === "heading") continue
     const text = block.text.trim()
     if (text.length === 0 || text.length > 200 || /^\d+$/.test(text)) continue
 
