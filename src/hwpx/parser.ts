@@ -122,7 +122,7 @@ function parseStyleElements(doc: Document, map: Map<string, { name: string; char
 }
 
 /** XXE/Billion Laughs 방지 — DOCTYPE 제거 (내부 DTD 서브셋 포함) */
-function stripDtd(xml: string): string {
+export function stripDtd(xml: string): string {
   return xml.replace(/<!DOCTYPE\s[^[>]*(\[[\s\S]*?\])?\s*>/gi, "")
 }
 
