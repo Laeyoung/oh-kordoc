@@ -6,7 +6,7 @@
 [![license](https://img.shields.io/npm/l/kordoc.svg)](https://github.com/chrisryugj/kordoc/blob/main/LICENSE)
 [![node](https://img.shields.io/node/v/kordoc.svg)](https://nodejs.org)
 
-> *Parse, compare, extract, and generate Korean documents. HWP, HWPX, PDF — all of them.*
+> *Parse, compare, extract, and generate Korean documents. HWP, HWPX, PDF, DOCX — all of them.*
 
 [한국어](./README-KR.md)
 
@@ -14,12 +14,21 @@
 
 ---
 
-## What's New in v1.6.0
+## What's New in v1.7.0
+
+- **DOCX (Office Open XML) Support** — Full parsing of `.docx` files: paragraphs, headings (style-based + font-size ratio), tables (colSpan/rowSpan via gridSpan/vMerge), ordered/unordered lists (including Korean `ganada`, `chosung`, `koreanDigital`), hyperlinks, footnotes/endnotes, and Dublin Core metadata. Auto-detected via ZIP Central Directory scanning.
+- **ZIP Format Discrimination** — `detectFormat()` now distinguishes DOCX from HWPX by scanning the ZIP Central Directory for `[Content_Types].xml` + `word/` entries, instead of treating all ZIPs as HWPX.
+- **MCP Server DOCX Integration** — All 7 MCP tools now support `.docx` files. `detect_format` reads the full file for accurate ZIP-based detection.
+
+<details>
+<summary>v1.6.0 features</summary>
 
 - **Cluster-Based Table Detection (PDF)** — Detects borderless tables by analyzing text alignment patterns. Baseline grouping + X-coordinate clustering identifies 2+ column tables that line-based detection misses. Sort-and-split clustering for order-independent results.
 - **Korean Special Table Detection** — Automatically detects `구분/항목/종류`-style key-value patterns common in Korean government documents and converts them to structured 2-column tables.
 - **Korean Word-Break Recovery** — Improved merging of broken Korean words in PDF table cells. Handles character-level PDF rendering (micro-gaps between Hangul characters) and cell line-break artifacts up to 8 characters.
 - **Empty Table Filtering** — Tables with all-empty cells (from line detection of decorative borders) are now automatically removed.
+
+</details>
 
 <details>
 <summary>v1.5.0 features</summary>
@@ -97,7 +106,7 @@ const diff = await compare(bufferA, bufferB)
 // diff.diffs → BlockDiff[] with cell-level table diffs
 ```
 
-Cross-format supported: compare HWP against HWPX of the same document.
+Cross-format supported: compare HWP against HWPX or DOCX of the same document.
 
 ### Extract Form Fields
 
@@ -143,6 +152,7 @@ const result = await parse(buffer, {
 ```bash
 npx kordoc document.hwpx                          # stdout
 npx kordoc document.hwp -o output.md              # save to file
+npx kordoc report.docx -o output.md               # DOCX support
 npx kordoc *.pdf -d ./converted/                  # batch convert
 npx kordoc report.hwpx --format json              # JSON with blocks + metadata
 npx kordoc report.hwpx --pages 1-3                # page range
@@ -167,8 +177,8 @@ npx kordoc watch ./docs --webhook https://api/hook # webhook notification
 
 | Tool | Description |
 |------|-------------|
-| `parse_document` | Parse HWP/HWPX/PDF → Markdown with metadata |
-| `detect_format` | Detect file format via magic bytes |
+| `parse_document` | Parse HWP/HWPX/PDF/DOCX → Markdown with metadata |
+| `detect_format` | Detect file format (hwpx, hwp, pdf, docx, unknown) |
 | `parse_metadata` | Extract metadata only (fast, no full parse) |
 | `parse_pages` | Parse specific page range |
 | `parse_table` | Extract Nth table from document |
@@ -185,7 +195,8 @@ npx kordoc watch ./docs --webhook https://api/hook # webhook notification
 | `parseHwpx(buffer, options?)` | HWPX only |
 | `parseHwp(buffer, options?)` | HWP 5.x only |
 | `parsePdf(buffer, options?)` | PDF only |
-| `detectFormat(buffer)` | Returns `"hwpx" \| "hwp" \| "pdf" \| "unknown"` |
+| `parseDocx(buffer, options?)` | DOCX only |
+| `detectFormat(buffer)` | Returns `"hwpx" \| "hwp" \| "pdf" \| "docx" \| "unknown"` |
 
 ### Advanced
 
@@ -217,6 +228,7 @@ import type {
 | **HWPX** (한컴 2020+) | ZIP + XML DOM | Manifest, nested tables, merged cells, broken ZIP recovery |
 | **HWP 5.x** (한컴 Legacy) | OLE2 + CFB | 21 control chars, zlib decompression, DRM detection |
 | **PDF** | pdfjs-dist | Line-based table detection, XY-Cut reading order, heading detection, hidden text filter, OCR |
+| **DOCX** (Office Open XML) | ZIP + XML DOM | Tables (gridSpan/vMerge), Korean lists (ganada/chosung), footnotes, Dublin Core metadata |
 
 ## Security
 
