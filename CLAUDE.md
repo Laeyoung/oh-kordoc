@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 프로젝트 개요
 
-**kordoc** — 한국 공문서(HWP 5.x, HWPX, PDF)를 마크다운으로 변환하는 파서 라이브러리.
+**kordoc** — 한국 공문서(HWP 5.x, HWPX, PDF, DOCX)를 마크다운으로 변환하는 파서 라이브러리.
 npm 패키지로 배포되며, 3가지 인터페이스 제공: 라이브러리 API, CLI(`kordoc`), MCP 서버(`kordoc-mcp`).
 
 ## 빌드 & 개발
@@ -12,9 +12,10 @@ npm 패키지로 배포되며, 3가지 인터페이스 제공: 라이브러리 A
 ```bash
 npm run build          # tsup으로 ESM+CJS 듀얼 빌드 → dist/
 npm run dev            # watch 모드
+npm test               # node:test 기반 (227개 테스트)
 ```
 
-테스트 프레임워크, ESLint, Prettier 미설정 상태.
+ESLint, Prettier 미설정 상태. 테스트는 Node.js 내장 `node:test` + `node:assert/strict` 사용.
 
 ## 아키텍처
 
@@ -23,21 +24,22 @@ npm run dev            # watch 모드
 모든 포맷은 **IRBlock[]** (Intermediate Representation)으로 변환 후 마크다운 생성:
 
 ```
-Buffer → detectFormat() [매직바이트] → 포맷별 파서 → IRBlock[] → blocksToMarkdown() → Markdown
+Buffer → detectFormat() [매직바이트 + ZIP CD 스캔] → 포맷별 파서 → IRBlock[] → blocksToMarkdown() → Markdown
 ```
 
 ### 핵심 모듈 구조
 
 | 모듈 | 역할 |
 |------|------|
-| `src/index.ts` | 메인 API (`parse`, `parseHwpx`, `parseHwp`, `parsePdf`) |
+| `src/index.ts` | 메인 API (`parse`, `parseHwpx`, `parseHwp`, `parsePdf`, `parseDocx`) |
 | `src/types.ts` | IR 타입 (`IRBlock`, `IRTable`, `IRCell`, `ParseResult`) |
-| `src/detect.ts` | 매직바이트 기반 포맷 감지 |
+| `src/detect.ts` | 매직바이트 + ZIP CD 스캔 포맷 감지 (`detectFormat`, `isDocxFile`) |
 | `src/hwpx/parser.ts` | HWPX(ZIP+XML) 파싱, 깨진 ZIP 복구 |
 | `src/hwp5/parser.ts` | HWP 5.x(OLE2) 바이너리 파싱 |
 | `src/hwp5/record.ts` | 레코드 리더, UTF-16LE, zlib 압축해제 |
 | `src/pdf/parser.ts` | PDF 텍스트 추출, Y좌표 라인 그룹핑, 한국어 특수 테이블 감지 |
 | `src/pdf/cluster-detector.ts` | 클러스터 기반 테이블 감지 (선 없는 PDF용) |
+| `src/docx/parser.ts` | DOCX(OOXML ZIP+XML) 파싱, 3단계 테이블, 한국어 리스트 |
 | `src/table/builder.ts` | 2-pass 그리드 테이블 빌더 + 마크다운 변환 |
 | `src/cli.ts` | Commander 기반 CLI |
 | `src/mcp.ts` | MCP 서버 (Claude/Cursor 연동) |
@@ -49,6 +51,10 @@ Buffer → detectFormat() [매직바이트] → 포맷별 파서 → IRBlock[] �
 - **깨진 ZIP 복구**: HWPX Central Directory 손상 시 Local File Header(PK\x03\x04) 직접 스캔
 - **pdfjs-dist 외부 의존**: `external`로 번들에서 제외, 사용자가 선택적 설치. cfb는 `noExternal`로 번들에 포함
 - **HWP5 레코드 구조**: 4바이트 헤더(tagId 10bit, level 10bit, size 12bit), FLAG_COMPRESSED 시 inflateRawSync
+- **DOCX 포맷 감지**: ZIP 매직바이트만으로 HWPX와 구분 불가 → ZIP Central Directory에서 `[Content_Types].xml` + `word/` 존재 여부로 판별
+- **DOCX 네임스페이스 fallback**: `["w:p", "p"]` 배열로 접두사 유무 모두 처리 (일부 도구가 w: 접두사 생략)
+- **DOCX 테이블 3단계**: tblGrid 열 정의 → vMerge 맵(restart/continue) → CellContext[][] → buildTable()
+- **DOCX per-part .rels**: OPC 스펙에 따라 rId는 파트 로컬. document.xml.rels와 footnotes.xml.rels에서 같은 rId가 다른 URL을 가리킬 수 있음
 
 ### 빌드 설정 (tsup)
 
@@ -58,7 +64,10 @@ Buffer → detectFormat() [매직바이트] → 포맷별 파서 → IRBlock[] �
 
 ## 코드 작성 시 주의
 
-- `IRBlock` 타입 변경 시 모든 파서(hwpx, hwp5, pdf)와 `table/builder.ts`에 영향
+- `IRBlock` 타입 변경 시 모든 파서(hwpx, hwp5, pdf, docx)와 `table/builder.ts`에 영향
 - HWP5 파서에서 21개 제어 문자 처리 로직 주의 (`record.ts`)
 - PDF 파서의 Y좌표 그룹핑은 2px tolerance, 갭 감지는 15px(탭)/3px(공백)
 - `parse()` 함수는 `detectFormat()` 결과로 자동 분기 — 새 포맷 추가 시 여기에 분기 추가
+- DOCX 파서에서 `precheckZipSize`와 `stripDtd`는 `hwpx/parser.ts`에서 import (공유 함수)
+- DOCX `w:sz` 값은 반 포인트 단위 (val="24" → 12pt). HWPX는 centi-pt (/100)
+- MCP `detect_format`은 전체 파일을 읽음 (ZIP CD가 파일 끝에 위치하므로 16바이트로 불충분)
