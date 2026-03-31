@@ -54,4 +54,64 @@ async function generateHwpx() {
   console.log("generated: dummy.hwpx")
 }
 
-generateHwpx()
+async function generateDocx() {
+  const zip = new JSZip()
+
+  zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`)
+
+  zip.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`)
+
+  zip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>서면자문 의견서</w:t></w:r>
+    </w:p>
+    <w:p><w:r><w:t>1. 자문 개요</w:t></w:r></w:p>
+    <w:p><w:r><w:t>본 의견서는 테스트 목적으로 작성된 더미 문서입니다.</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>항목</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>내용</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>자문위원</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>홍길동</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:p><w:r><w:t>2. 자문 의견</w:t></w:r></w:p>
+    <w:p><w:r><w:t>해당 사업은 적정하게 추진되고 있으며, 향후 보완이 필요합니다.</w:t></w:r></w:p>
+  </w:body>
+</w:document>`)
+
+  // word/styles.xml — 헤딩 스타일 정의
+  zip.file("word/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+  </w:style>
+</w:styles>`)
+
+  zip.file("word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`)
+
+  const buf = await zip.generateAsync({ type: "nodebuffer" })
+  writeFileSync(resolve(__dirname, "dummy.docx"), buf)
+  console.log("generated: dummy.docx")
+}
+
+async function main() {
+  await generateHwpx()
+  await generateDocx()
+}
+
+main()
