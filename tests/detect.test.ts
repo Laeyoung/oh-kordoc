@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import JSZip from "jszip"
 import { detectFormat, isHwpxFile, isOldHwpFile, isPdfFile } from "../src/detect.js"
 
 describe("detectFormat", () => {
@@ -36,5 +37,36 @@ describe("detectFormat", () => {
   it("3바이트 미만 버퍼도 안전하게 처리", () => {
     const buf = new Uint8Array([0x50, 0x4b]).buffer
     assert.equal(detectFormat(buf), "unknown")
+  })
+})
+
+describe("DOCX detection", () => {
+  it("detects DOCX ZIP with [Content_Types].xml + word/", async () => {
+    const zip = new JSZip()
+    zip.file("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+    zip.file("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body></w:body></w:document>')
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+    assert.equal(detectFormat(buf), "docx")
+  })
+
+  it("falls back to hwpx for ZIP without word/", async () => {
+    const zip = new JSZip()
+    zip.file("[Content_Types].xml", "<Types/>")
+    zip.file("xl/workbook.xml", "<workbook/>")
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+    assert.equal(detectFormat(buf), "hwpx")
+  })
+
+  it("falls back to hwpx for HWPX ZIP", async () => {
+    const zip = new JSZip()
+    zip.file("Contents/content.hpf", "<package/>")
+    zip.file("Contents/section0.xml", "<sec/>")
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+    assert.equal(detectFormat(buf), "hwpx")
+  })
+
+  it("falls back to hwpx when CD scan fails on tiny buffer", () => {
+    const buf = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]).buffer
+    assert.equal(detectFormat(buf), "hwpx")
   })
 })
