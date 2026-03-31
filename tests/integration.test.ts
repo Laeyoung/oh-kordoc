@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "fs"
 import { resolve, dirname } from "path"
 import { fileURLToPath } from "url"
 import JSZip from "jszip"
-import { parse, parseHwpx, parseHwp, parsePdf, detectFormat } from "../src/index.js"
+import { parse, parseHwpx, parseHwp, parsePdf, parseDocx, detectFormat } from "../src/index.js"
 import { toArrayBuffer } from "../src/utils.js"
 
 // ─── 헬퍼: 유효한 HWPX ZIP 생성 ─────────────────────────
@@ -57,10 +57,14 @@ const FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures"
 // CI에서도 돌아가는 dummy fixture (프로그래밍 생성, 커밋됨)
 const DUMMY_HWPX = resolve(FIXTURES_DIR, "dummy.hwpx")
 
+// CI에서도 돌아가는 dummy fixture (프로그래밍 생성, 커밋됨)
+const DUMMY_DOCX = resolve(FIXTURES_DIR, "dummy.docx")
+
 // 로컬 전용 실제 문서 fixture (gitignore, 있으면 추가 검증)
 const FIXTURE_HWPX = resolve(FIXTURES_DIR, "sample.hwpx")
 const FIXTURE_HWP = resolve(FIXTURES_DIR, "sample.hwp")
 const FIXTURE_PDF = resolve(FIXTURES_DIR, "sample.pdf")
+const FIXTURE_DOCX = resolve(FIXTURES_DIR, "sample.docx")
 
 // ═══════════════════════════════════════════════════════
 // 1부: 합성 HWPX 정밀 테스트
@@ -286,6 +290,160 @@ describe("실제 문서: PDF", { skip: !existsSync(FIXTURE_PDF) && "fixture 없�
   it("실제 PDF → 포맷 자동 감지", async () => {
     const buf = toArrayBuffer(readFileSync(FIXTURE_PDF))
     assert.equal(detectFormat(buf), "pdf")
+  })
+})
+
+// ═══════════════════════════════════════════════════════
+// DOCX: 합성 테스트
+// ═══════════════════════════════════════════════════════
+
+describe("합성 DOCX: 전체 파이프라인", () => {
+  /** 최소 유효 DOCX ZIP 생성 */
+  async function makeDocxZip(bodyXml: string): Promise<ArrayBuffer> {
+    const zip = new JSZip()
+
+    zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`)
+
+    zip.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`)
+
+    zip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>${bodyXml}</w:body>
+</w:document>`)
+
+    zip.file("word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`)
+
+    return await zip.generateAsync({ type: "arraybuffer" })
+  }
+
+  it("parse() 자동 감지 → docx", async () => {
+    const buf = await makeDocxZip(`<w:p><w:r><w:t>테스트 문서입니다</w:t></w:r></w:p>`)
+    const result = await parse(buf)
+    assert.equal(result.success, true)
+    assert.equal(result.fileType, "docx")
+    if (result.success) {
+      assert.ok(result.markdown.includes("테스트 문서입니다"))
+    }
+  })
+
+  it("parseDocx() 직접 호출", async () => {
+    const buf = await makeDocxZip(`<w:p><w:r><w:t>직접 호출 테스트</w:t></w:r></w:p>`)
+    const result = await parseDocx(buf)
+    assert.equal(result.success, true)
+    assert.equal(result.fileType, "docx")
+    if (result.success) {
+      assert.ok(result.markdown.includes("직접 호출 테스트"))
+    }
+  })
+
+  it("헤딩 + 테이블 → 마크다운 구조", async () => {
+    // 헤딩 감지에는 styles.xml 필요
+    const zip = new JSZip()
+    zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`)
+    zip.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`)
+    zip.file("word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`)
+    zip.file("word/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+  </w:style>
+</w:styles>`)
+    zip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>제목입니다</w:t></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>이름</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>값</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>항목1</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>데이터1</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`)
+    const buf = await zip.generateAsync({ type: "arraybuffer" })
+    const result = await parseDocx(buf)
+    assert.equal(result.success, true)
+    if (result.success) {
+      assert.ok(result.markdown.includes("# 제목입니다"), `헤딩 포함: ${result.markdown}`)
+      assert.ok(result.markdown.includes("|"), "마크다운 테이블 존재")
+      assert.ok(result.markdown.includes("이름"), "테이블 헤더 포함")
+    }
+  })
+
+  it("DOCX 포맷 감지", async () => {
+    const buf = await makeDocxZip(`<w:p><w:r><w:t>감지</w:t></w:r></w:p>`)
+    assert.equal(detectFormat(buf), "docx")
+  })
+})
+
+// ═══════════════════════════════════════════════════════
+// DOCX: dummy fixture (CI용 — 있으면 실행)
+// ═══════════════════════════════════════════════════════
+
+describe("dummy fixture: DOCX 전체 파이프라인", { skip: !existsSync(DUMMY_DOCX) && "dummy DOCX fixture 없음" }, () => {
+  it("dummy DOCX → success + 텍스트 포함", async () => {
+    const buf = toArrayBuffer(readFileSync(DUMMY_DOCX))
+    const result = await parseDocx(buf)
+
+    assert.equal(result.success, true, `파싱 실패: ${result.success === false ? result.error : ""}`)
+    if (result.success) {
+      assert.ok(result.markdown.includes("서면자문"), "핵심 텍스트 포함")
+      assert.ok(result.markdown.includes("|"), "마크다운 테이블 존재")
+    }
+  })
+
+  it("dummy DOCX → parse() 자동 감지", async () => {
+    const buf = toArrayBuffer(readFileSync(DUMMY_DOCX))
+    const result = await parse(buf)
+    assert.equal(result.success, true)
+    assert.equal(result.fileType, "docx")
+  })
+})
+
+// ═══════════════════════════════════════════════════════
+// DOCX: 실제 문서 (로컬 전용 — 없으면 skip)
+// ═══════════════════════════════════════════════════════
+
+describe("실제 문서: DOCX", { skip: !existsSync(FIXTURE_DOCX) && "fixture 없음" }, () => {
+  it("실제 DOCX 파싱 → success + markdown 비어있지 않음", async () => {
+    const buf = toArrayBuffer(readFileSync(FIXTURE_DOCX))
+    const result = await parseDocx(buf)
+
+    assert.equal(result.success, true, `파싱 실패: ${result.success === false ? result.error : ""}`)
+    if (result.success) {
+      assert.ok(result.markdown.length > 0, "마크다운 비어있지 않음")
+      assert.ok(result.markdown.length > 50, `마크다운이 너무 짧음 (${result.markdown.length}자)`)
+    }
+  })
+
+  it("실제 DOCX → 포맷 자동 감지", async () => {
+    const buf = toArrayBuffer(readFileSync(FIXTURE_DOCX))
+    assert.equal(detectFormat(buf), "docx")
   })
 })
 

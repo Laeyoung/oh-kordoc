@@ -6,7 +6,7 @@ import { parse, detectFormat } from "./index.js"
 import { toArrayBuffer } from "./utils.js"
 import type { WatchOptions } from "./types.js"
 
-const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".pdf"])
+const SUPPORTED_EXTENSIONS = new Set([".hwp", ".hwpx", ".docx", ".pdf"])
 const DEBOUNCE_MS = 500
 const MAX_FILE_SIZE = 500 * 1024 * 1024
 

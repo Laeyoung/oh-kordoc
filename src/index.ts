@@ -4,10 +4,11 @@
  * HWP, HWPX, PDF → Markdown 변환 통합 라이브러리
  */
 
-import { detectFormat, isHwpxFile, isOldHwpFile, isPdfFile } from "./detect.js"
+import { detectFormat, isHwpxFile, isOldHwpFile, isPdfFile, isDocxFile } from "./detect.js"
 import { parseHwpxDocument } from "./hwpx/parser.js"
 import { parseHwp5Document } from "./hwp5/parser.js"
 import { parsePdfDocument } from "./pdf/parser.js"
+import { parseDocxDocument } from "./docx/parser.js"
 import type { ParseResult, ParseOptions } from "./types.js"
 import { classifyError } from "./utils.js"
 
@@ -40,6 +41,8 @@ export async function parse(buffer: ArrayBuffer, options?: ParseOptions): Promis
       return parseHwp(buffer, options)
     case "pdf":
       return parsePdf(buffer, options)
+    case "docx":
+      return parseDocx(buffer, options)
     default:
       return { success: false, fileType: "unknown", error: "지원하지 않는 파일 형식입니다.", code: "UNSUPPORTED_FORMAT" }
   }
@@ -76,6 +79,16 @@ export async function parsePdf(buffer: ArrayBuffer, options?: ParseOptions): Pro
   }
 }
 
+/** DOCX 파일을 Markdown으로 변환 */
+export async function parseDocx(buffer: ArrayBuffer, options?: ParseOptions): Promise<ParseResult> {
+  try {
+    const { markdown, blocks, metadata, outline, warnings } = await parseDocxDocument(buffer, options)
+    return { success: true, fileType: "docx", markdown, blocks, metadata, outline, warnings }
+  } catch (err) {
+    return { success: false, fileType: "docx", error: err instanceof Error ? err.message : "DOCX 파싱 실패", code: classifyError(err) }
+  }
+}
+
 // ─── 게임체인저 API ─────────────────────────────────
 
 export { compare, diffBlocks } from "./diff/compare.js"
@@ -84,7 +97,7 @@ export { markdownToHwpx } from "./hwpx/generator.js"
 
 // ─── Re-exports ──────────────────────────────────────
 
-export { detectFormat, isHwpxFile, isOldHwpFile, isPdfFile } from "./detect.js"
+export { detectFormat, isHwpxFile, isOldHwpFile, isPdfFile, isDocxFile } from "./detect.js"
 export type {
   ParseResult, ParseSuccess, ParseFailure, FileType,
   IRBlock, IRBlockType, IRTable, IRCell, CellContext,
