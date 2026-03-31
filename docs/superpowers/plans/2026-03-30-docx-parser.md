@@ -895,7 +895,10 @@ describe("DOCX parser — hyperlinks + footnotes", () => {
       <w:footnote w:id="1"><w:p><w:hyperlink r:id="rId1"><w:r><w:t>FN link</w:t></w:r></w:hyperlink></w:p></w:footnote>
     </w:footnotes>`
     const xml = wrapBody(`
-      <w:p><w:hyperlink r:id="rId1"><w:r><w:t>Doc link</w:t></w:r></w:hyperlink></w:p>
+      <w:p>
+        <w:hyperlink r:id="rId1"><w:r><w:t>Doc link</w:t></w:r></w:hyperlink>
+        <w:r><w:footnoteReference w:id="1"/></w:r>
+      </w:p>
     `)
     const buf = await makeDocxZip(xml, {
       "word/_rels/document.xml.rels": docRels,
@@ -903,7 +906,11 @@ describe("DOCX parser — hyperlinks + footnotes", () => {
       "word/footnotes.xml": footnotesXml,
     })
     const result = await parseDocxDocument(buf)
+    // 문서 본문: rId1 → doc-link.com (document.xml.rels에서 해석)
     assert.equal(result.blocks[0].href, "https://doc-link.com")
+    // 각주 내 하이퍼링크: 같은 rId1이지만 → footnote-link.com (footnotes.xml.rels에서 해석)
+    // footnoteText에 각주 내 링크 텍스트가 포함됨을 검증
+    assert.ok(result.blocks[0].footnoteText?.includes("FN link"))
   })
 
   it("handles missing rId gracefully (no href)", async () => {
